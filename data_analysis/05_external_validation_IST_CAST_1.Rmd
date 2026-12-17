@@ -1,0 +1,301 @@
+---
+title: "HTE in International Stroke Trial and Chinese Acute Stroke Trial"
+subtitle: "External Validation on IST and CAST datasets"
+output:
+  html_document:
+    df_print: paged
+---
+
+
+# Validation Strategy
+
+Choose IST datasets as the derivation dataset and CAST as the validation dataset. The goal is to validate the HTE models trained on one dataset on the other dataset.
+
+
+# Set Up
+
+```{r Setup, message=FALSE, warning=FALSE}
+library("here")
+library("readxl")
+library("tidyverse")
+library("summarytools")
+library("tableone")
+library("scales")
+library("reshape2")
+library("broom")
+library("progress")
+library("CalibrationCurves")
+library("gtools")
+library("rms")
+library("splines")
+library("randomForest")
+library("xgboost")
+library("e1071")
+library("grf")
+library("glmnet")
+library("glinternet")
+library("ggpubr")
+library("model4you")
+library("ggbeeswarm")
+library("iteval")
+library("BART")
+library("bcf")
+library("ranger")
+library("xgboost")
+```
+
+
+```{r, include=FALSE}
+source(here("utils", "helpers_7.R"), local = knitr::knit_global())
+```
+
+```{r, include=FALSE, cache=FALSE}
+source(here("utils", "helpers_8.R"), local = knitr::knit_global())
+```
+
+
+# Load Data
+
+```{r load data}
+load(here("Processed Data", "CAST_model_data.RData"))
+load(here("Processed Data", "IST_model_data.RData"))
+```
+
+# Data Alignment
+
+```{r combine two datasets}
+IST.dataset.clean <- IST.dataset.clean.14d %>% 
+  select(-c("RASP3", "REGION", "STYPE")) %>% 
+  rename(DOUTCOME = OUTCOME14D)
+
+CAST.dataset.clean <- CAST.dataset.clean.death
+```
+
+
+```{r model specification}
+train_data <- IST.dataset.clean
+test_data <- CAST.dataset.clean
+train_data_name <- "IST Data"
+test_data_name <- "CAST Data"
+```
+
+# Data Statistics
+
+```{r descriptive statistics}
+table(IST.dataset.clean.6m$RXASP, IST.dataset.clean.6m$OUTCOME6M, useNA = "always")
+table(IST.dataset.clean.14d$RXASP, IST.dataset.clean.14d$OUTCOME14D, useNA = "always")
+table(CAST.dataset.clean.death.depend$RXASP, CAST.dataset.clean.death.depend$DOUTCOME, useNA = "always")
+table(CAST.dataset.clean.death$RXASP, CAST.dataset.clean.death$DOUTCOME, useNA = "always")
+```
+
+# Model Training
+
+To ensure reproducibility, need to call set.seed() every time before sampling.
+
+Model Name:
+-   base_logistic_regression (logis.ITE)
+
+-   random_forest (rf.ITE)
+
+-   support_vector_machine (svm.ITE)
+
+-   xgboost_2_arm (xgboost.ITE)
+
+-   penalized_logistic_regression_2_arm (logis.pen.2arm.ITE)
+
+-   global_logistic_regression (logis.global.te.ITE)
+
+-   penalized_logistic_regression_global (logis.pen.global.ITE)
+
+-   xgboost_global (xgboost.global.ITE)
+
+-   bart_global (bart.global.ITE)
+
+-   Xlearner_RF (xlearner.rf.ITE)
+
+-   Xlearner_BART (xlearner.bart.ITE)
+
+-   DRlearner_RF (drlearner.rf.ITE)
+
+-   causal_forest (cf.ITE)
+
+-   bayesian_causal_forest (bcf.ITE)
+
+-   model4you (m4u.ITE)
+
+-   CVAE
+
+-   GANITE
+
+Parameters: 
+support_vector_machine -- kernel = "polynomial", cost = 10
+
+```{r results directory}
+filepath_1 <- here("Results", "05_external_validation_IST_CAST_1", paste("ITE_results", train_data_name, test_data_name, sep = "_"))
+model_name <- "model4you"
+set.seed(12345)
+```
+
+
+```{r ITE results, warning=FALSE}
+test.data <- external_validation_split_data(train_data = train_data, test_data = test_data)
+test.compl.data <- remove_NA_data(test.data)
+test.results <- m4u.ITE(test.compl.data)
+```
+
+
+# Results
+
+## Overall Summary
+
+```{r results analysis}
+summary(test.results$data.dev.rs)
+summary(test.results$data.val.rs)
+summary(test.results$model.dev.tx)
+summary(test.results$model.dev.ct)
+```
+
+
+
+## Summary by Benefit/Harm Groups 
+
+Next, we compare the benefit and harm groups in both derivation and validation samples.
+
+```{r benefit and harm comparison}
+data.dev.rs <- test.results[["data.dev.rs"]] %>% as.data.frame()
+data.val.rs <- test.results[["data.val.rs"]] %>% as.data.frame()
+#table.dev.rs <- CreateTableOne(strata = "RS", factorVars = "DOUTCOME", includeNA = T, data = data.dev.rs, test = FALSE, addOverall = FALSE)
+#table.val.rs <- CreateTableOne(strata = "RS", factorVars = "DOUTCOME", includeNA = T, data = data.val.rs, test = FALSE, addOverall = FALSE)
+#print(table.dev.rs, showAllLevels = TRUE)
+#print(table.val.rs, showAllLevels = TRUE)
+```
+
+
+## Visual Comparison
+
+
+```{r results plots main}
+# methods; "lm", "glm", "gam", "loess"
+plot_outcome_ITE(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs, train.data.name = train_data_name, test.data.name = test_data_name, x_lim = c(-3, 3))
+ggsave(paste(model_name, "ITE_outcome.tiff", sep = "_"), width = 5, height = 7, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+
+```{r ITE density plot}
+plot_ITE_density(test.results = test.results, train.data.name = train_data_name, test.data.name = test_data_name)
+ggsave(paste(model_name, "ITE_density.tiff", sep = "_"), width = 5, height = 5, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+
+```{r treatment and control group investigation}
+# investigate ITE density on treatment and control group
+plot_ITE_density_tx_ct(data = test.results$data.dev.rs)
+ggsave(paste(model_name, "_ITE_density_", train_data_name, ".tiff", sep = ""), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+plot_ITE_density_tx_ct(data = test.results$data.val.rs)
+ggsave(paste(model_name, "_ITE_density_", test_data_name, ".tiff", sep = ""), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+```
+
+
+## ATE-ITE validation By Groups
+
+
+```{r ITE group analysis - log odds}
+breaks <- c(-0.7, -0.3, 0, 0.3, 0.7)
+log.odds <- F
+data.dev.grouped.ATE <- test.results[["data.dev.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+data.val.grouped.ATE <- test.results[["data.val.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup()
+
+plot_ATE_ITE_in_group(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE, train.data.name = train_data_name, test.data.name = test_data_name, log.odds = log.odds, ylb = 0, yub = 10)
+ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+```{r ITE group analysis - risk ratio}
+breaks <- c(-0.05, -0.025, -0.01, -0.005, 0, 0.01, 0.025, 0.05)
+data.dev.grouped.ATE <- test.results[["data.dev.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.RR(.x)) %>% ungroup() 
+data.val.grouped.ATE <- test.results[["data.val.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.RR(.x)) %>% ungroup() 
+
+plot_ATE_ITE_in_group_qp(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE,
+                         train.data.name = train_data_name, test.data_name = test_data_name,
+                          ylb = 0, yub = 22)
+ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+
+## Outcome Discrimination and Calibration Assessment
+
+```{r discrimination and calibration}
+(plots <- generate_outcome_discrimination_calibration(test.results))
+
+
+ggsave(plot = plots[[1]], paste(model_name, "derivation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[2]], paste(model_name, "derivation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[3]], paste(model_name, "validation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[4]], paste(model_name, "validation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+```
+
+## Variations of c-for-benefit
+
+```{r c-for-benefit}
+ind.A <- which(data.dev.rs$RXASP == "N") # control group
+ind.B <- which(data.dev.rs$RXASP == "Y") # treatment group
+res <- cbendelta(data.dev.rs$ITE, data.dev.rs$DOUTCOME, ind.A, ind.B, nresample = 250, get.all=TRUE)
+cat("c-for-benefit in training data:\n", mean(res), "\n")
+hist(res, xlab="cbendelta", main="Training Set"); abline(v=mean(res), col="red")
+ind.A <- which(data.val.rs$RXASP == "N")
+ind.B <- which(data.val.rs$RXASP == "Y")
+res <- cbendelta(data.val.rs$ITE, data.val.rs$DOUTCOME, ind.A, ind.B, nresample = 250, get.all=TRUE)
+cat("c-for-benefit in test data:\n", mean(res), "\n")
+hist(res, xlab="cbendelta", main="Test Set"); abline(v=mean(res), col="red")
+```
+
+```{r mbcb}
+# mbcb (does not depend on matching)
+cat("mbcb in training data:\n", mbcb(data.dev.rs$y.ct, data.dev.rs$y.tx), "\n")
+cat("mbcb in test data:\n", mbcb(data.val.rs$y.ct, data.val.rs$y.tx), "\n")
+```
+
+## Calibration-based pseudo R-squared
+
+```{r pseudo R-squared}
+n_quantiles <- 5
+R_C_squared_dev <- pseudoR2(data.dev.rs, n_quantiles)
+R_C_squared_val <- pseudoR2(data.val.rs, n_quantiles)
+cat("R_C^2 in training data:", "\n", R_C_squared_dev, "\n")
+cat("R_C^2 in test data:", "\n", R_C_squared_val, "\n")
+```
+
+
+# End
+
+```{r record session info}
+sessionInfo()
+capture.output(sessionInfo(), file = here("Results", "05_external_validation_IST_CAST_1", "session_info.txt"))
+```

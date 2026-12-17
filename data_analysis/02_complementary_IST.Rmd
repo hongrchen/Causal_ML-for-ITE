@@ -1,0 +1,467 @@
+---
+title: "HTE in International Stroke Trial and Chinese Acute Stroke Trial"
+subtitle: "Complementary Experiments on IST"
+output:
+  html_document:
+    df_print: paged
+---
+
+# Set Up
+
+```{r Setup, message=FALSE, warning=FALSE}
+library("here")
+library("tidyverse")
+library("tableone")
+library("scales")
+library("reshape2")
+library("progress")
+library("CalibrationCurves")
+library("gtools")
+library("rms")
+library("splines")
+library("randomForest")
+library("xgboost")
+library("e1071")
+library("grf")
+library("glmnet")
+library("glinternet")
+library("ggpubr")
+```
+
+
+```{r, include=FALSE}
+source(here("utils", "helpers_3.R"), local = knitr::knit_global())
+```
+
+```{r, include=FALSE, cache=FALSE}
+source(here("utils", "helpers_4.R"), local = knitr::knit_global())
+```
+
+
+# Load Data
+
+Directly load the data for modeling.
+
+```{r directly load data for modeling}
+load(here("Processed Data","IST_model_data.RData"))
+```
+
+
+
+# Experiment 1
+
+Target: test the performance of logistic regression model with small number of specified covariates to estimate individualized treatment effect.
+
+## Target Logistic Regression Model
+
+Use logistic regression model with small number of specified covariates to estimate individualized treatment effect.
+
+```{r logistic regression model}
+target.logis.ITE <- function(data){
+  # Train model
+  #form <- OUTCOME6M ~ STYPE
+  #form <- OUTCOME6M ~ STYPE + ns(RDELAY, df=3)
+  form <- OUTCOME6M ~ STYPE + AGE + RDELAY + SEX + RSBP + RCT + RCONSC + RVISINF
+  fit.dev.tx <- glm(form, data = data$data.dev.tx, family = binomial(link = "logit"))
+  fit.dev.ct <- glm(form, data = data$data.dev.ct, family = binomial(link = "logit"))
+  
+  # Predict ITE on derivation sample
+  pred.data.dev <- data$data.dev %>% select(-c("RXASP","OUTCOME6M"))
+  pred.dev <- predict(fit.dev.tx, newdata = pred.data.dev, type = "response") -
+    predict(fit.dev.ct, newdata = pred.data.dev, type = "response")
+  
+  # Predict ITE on validation sample
+  pred.data.val <- data$data.val %>% select(-c("RXASP","OUTCOME6M"))
+  pred.val <- predict(fit.dev.tx, newdata = pred.data.val, type = "response") -
+    predict(fit.dev.ct, newdata = pred.data.val, type = "response")
+  
+  # generate data
+  data.dev.rs <- data$data.dev %>% 
+    mutate(ITE = pred.dev, RS = ifelse(ITE < 0, "benefit", "harm")) %>%
+    mutate(RS = as.factor(RS))
+  
+  data.val.rs <- data$data.val %>% 
+    mutate(ITE = pred.val, RS = ifelse(ITE < 0, "benefit", "harm")) %>%
+    mutate(RS = as.factor(RS))
+  
+  return(list(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs, 
+              model.dev.tx = fit.dev.tx, model.dev.ct = fit.dev.ct))
+}
+```
+
+
+```{r}
+target.cf.ITE <- function(data){
+  # covariates
+  X.dm <- model.matrix(~ . - 1, data = data$data.dev[,c(2:6)]) # create all dummy variables without leading to multicollinearity
+  
+  # treatment
+  W.num <- as.numeric(data$data.dev$RXASP)-1
+  
+  # Train model
+  fit.dev <- causal_forest(X = X.dm, 
+                           Y = data$data.dev$OUTCOME6M, 
+                           W = W.num, # treatment assignment
+                           W.hat = 0.5,
+                           num.trees = 2000)
+  
+  # Predict ITE on derivation sample
+  pred.dev <- predict(fit.dev, newdata = X.dm)$predictions # fit.dev$predictions is equivalent to predict(fit.dev)$predictions, which calculates OOB predictions
+  
+  # Predict ITE on validation sample
+  new.X.dm <- model.matrix(~ . - 1, data = data$data.val[,c(2:6)])
+  pred.val <- predict(fit.dev, newdata = new.X.dm)$predictions
+  
+  # generate data
+  data.dev.rs <- data$data.dev %>% 
+    mutate(ITE = pred.dev, RS = ifelse(ITE < 0, "benefit", "harm")) %>%
+    mutate(RS = as.factor(RS))
+  
+  data.val.rs <- data$data.val %>% 
+    mutate(ITE = pred.val, RS = ifelse(ITE < 0, "benefit", "harm")) %>%
+    mutate(RS = as.factor(RS))
+  
+  return(list(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs, 
+              model.dev = fit.dev))
+}
+
+```
+
+
+
+## Model Training
+
+To ensure reproducibility, need to call set.seed() every time before sampling.
+
+```{r results directory}
+filepath_1 <- here("Results", "02_complementary_IST", "Experiment_1", "ITE_results")
+model_name <- "stype+rdelay_logistic_regression"
+set.seed(12345)
+```
+
+
+```{r ITE results, warning=FALSE}
+test.data <- split_data(IST.dataset.clean.6m, 2/3)
+test.compl.data <- remove_NA_data(test.data)
+test.results <- target.cf.ITE(test.compl.data)
+```
+
+
+## Results
+
+### Overall Summary
+
+```{r results analysis}
+summary(test.results$data.dev.rs)
+summary(test.results$data.val.rs)
+summary(test.results$model.dev.tx)
+summary(test.results$model.dev.ct)
+```
+
+
+
+### Summary by Benefit/Harm Groups 
+
+Next, we compare the benefit and harm groups in both derivation and validation samples.
+
+```{r benefit and harm comparison}
+data.dev.rs <- test.results[["data.dev.rs"]] %>% as.data.frame()
+data.val.rs <- test.results[["data.val.rs"]] %>% as.data.frame()
+table.dev.rs <- CreateTableOne(strata = "RXASP", factorVars = "OUTCOME6M", includeNA = T, data = data.dev.rs[,1:23], test = FALSE, addOverall = FALSE)
+table.val.rs <- CreateTableOne(strata = "RXASP", factorVars = "OUTCOME6M", includeNA = T, data = data.val.rs[,1:23], test = FALSE, addOverall = FALSE)
+print(table.dev.rs, showAllLevels = TRUE)
+print(table.val.rs, showAllLevels = TRUE)
+```
+
+
+### Visual Comparison
+
+Limits in scales() first set the values outside of the limits to missing and then calculates the geom.
+
+Limits in coords() first calculates the geoms and then plots only the information within the limits.
+
+```{r results plots main}
+# methods; "lm", "glm", "gam", "loess"
+plot_outcome_ITE(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs)
+#ggsave(paste(model_name, "ITE_outcome.tiff", sep = "_"), width = 5, height = 7, units = "in", 
+#       dpi = 300, path = filepath_1)
+```
+
+```{r ITE density plot}
+plot_ITE_density(test.results = test.results)
+#ggsave(paste(model_name, "ITE_density.tiff", sep = "_"), width = 5, height = 5, units = "in", 
+#       dpi = 300, path = filepath_1)
+```
+
+```{r ITE group analysis - log odds}
+breaks <- c(-0.1, -0.05, -0.02, -0.01, 0, 0.01, 0.04, 0.1)
+log.odds <- F
+data.dev.grouped.ATE <- test.results[["data.dev.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup()
+data.val.grouped.ATE <- test.results[["data.val.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+
+plot_ATE_ITE_in_group(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE, log.odds = log.odds, ylb = -1, yub = 5)
+#ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+#       dpi = 300, path = filepath_1)
+```
+
+
+### Calibration and Discrimination
+
+```{r discrimination and calibration}
+(plots <- generate_outcome_discrimination_calibration(test.results))
+
+# Note: for global models, only two plots are generated 
+#ggsave(plot = plots[[1]], paste(model_name, "derivation_calibration.tiff", sep = "_"), width = 5 height = 5, units = "in", dpi = 300, path = filepath_1)
+
+#ggsave(plot = plots[[2]], paste(model_name, "validation_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+
+#ggsave(plot = plots[[1]], paste(model_name, "derivation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+#ggsave(plot = plots[[2]], paste(model_name, "derivation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+#ggsave(plot = plots[[3]], paste(model_name, "validation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+#ggsave(plot = plots[[4]], paste(model_name, "validation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+```
+
+
+
+
+# Experiment 2
+
+Target: conduct geographical validation on the ITE models.
+
+
+## Data Split
+
+Use patients from **selected Region** as the derivation sample and patients from other regions as the validation sample.
+
+```{r geo data split}
+geo_split_data <- function(data, region = "Europe"){
+  data.dev <- data %>% filter(REGION == region) %>% select(-REGION) %>% suppressMessages()
+  data.val <- data %>% filter(REGION != region) %>% select(-REGION) %>% suppressMessages()
+  data.dev.tx <- data.dev %>% filter(RXASP == "Y") %>% select(-RXASP) 
+  data.dev.ct <- data.dev %>% filter(RXASP == "N") %>% select(-RXASP) 
+  data.val.tx <- data.val %>% filter(RXASP == "Y") %>% select(-RXASP) 
+  data.val.ct <- data.val %>% filter(RXASP == "N") %>% select(-RXASP)
+  return(list(data.dev.tx = data.dev.tx, data.dev.ct = data.dev.ct, 
+              data.val.tx = data.val.tx, data.val.ct = data.val.ct, 
+              data.dev = data.dev, data.val = data.val))
+}
+```
+
+## Model Training
+
+To ensure reproducibility, need to call set.seed() every time before sampling.
+
+Model Name: 
+
+-   base_logistic_regression (geo.logis.ITE)
+
+-   random_forest (rf.ITE)
+
+-   support_vector_machine (svm.ITE)
+
+-   xgboost_2_arm (geo.xgboost.ITE)
+
+-   penalized_logistic_regression_2_arm (geo.logis.pen.2arm.ITE)
+
+-   global_logistic_regression (geo.logis.global.te.ITE)
+
+-   penalized_logistic_regression_global (logis.pen.global.ITE)
+
+-   xgboost_global (xgboost.global.ITE)
+
+-   bart_global (geo.bart.global.ITE)
+
+-   Xlearner_RF (geo.xlearner.rf.ITE)
+
+-   Xlearner_BART (geo.xlearner.bart.ITE)
+
+-   DRlearner_RF (geo.drlearner.rf.ITE)
+
+-   causal_forest (geo.cf.ITE)
+
+-   bayesian_causal_forest (geo.bcf.ITE)
+
+-   model4you (m4u.ITE)
+
+-   CVAE
+
+-   GANITE
+
+
+```{r results directory}
+filepath_1 <- here("Results", "02_complementary_IST", "Experiment_2", "ITE_results")
+model_name <- "base_logistic_regression"
+set.seed(12345)
+```
+
+
+```{r ITE results, warning=FALSE}
+test.data <- geo_split_data(IST.dataset.clean.6m, "Europe")
+test.compl.data <- remove_NA_data(test.data)
+test.results <- geo.logis.ITE(test.compl.data)
+```
+
+
+## Results
+
+### Overall Summary
+
+```{r results analysis}
+summary(test.results$data.dev.rs)
+summary(test.results$data.val.rs)
+summary(test.results$model.dev.tx)
+summary(test.results$model.dev.ct)
+```
+
+
+
+### Summary by Benefit/Harm Groups 
+
+Next, we compare the benefit and harm groups in both derivation and validation samples.
+
+```{r benefit and harm comparison}
+data.dev.rs <- test.results[["data.dev.rs"]] %>% as.data.frame()
+data.val.rs <- test.results[["data.val.rs"]] %>% as.data.frame()
+#table.dev.rs <- CreateTableOne(strata = "RS", factorVars = "OUTCOME6M", includeNA = T, data = data.dev.rs, test = FALSE, addOverall = FALSE)
+#table.val.rs <- CreateTableOne(strata = "RS", factorVars = "OUTCOME6M", includeNA = T, data = data.val.rs, test = FALSE, addOverall = FALSE)
+#print(table.dev.rs, showAllLevels = TRUE)
+#print(table.val.rs, showAllLevels = TRUE)
+```
+
+
+### Visual Comparison
+
+
+```{r results plots main}
+# methods; "lm", "glm", "gam", "loess"
+plot_outcome_ITE(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs, x_lim = c(-0.15, 0.15))
+ggsave(paste(model_name, "ITE_outcome.tiff", sep = "_"), width = 5, height = 7, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+
+```{r ITE density plot}
+plot_ITE_density(test.results = test.results)
+ggsave(paste(model_name, "ITE_density.tiff", sep = "_"), width = 5, height = 5, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+```{r treatment and control group investigation}
+# investigate ITE density on treatment and control group
+plot_ITE_density_tx_ct(data = test.results$data.dev.rs)
+ggsave(paste(model_name, "ITE_density_dev.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+plot_ITE_density_tx_ct(data = test.results$data.val.rs)
+ggsave(paste(model_name, "ITE_density_val.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+```
+
+### ATE-ITE validation By Groups
+
+cut_interval() makes n groups with equal range, cut_number() makes n groups with (approximately) equal numbers of observations.
+
+Odds: Odds = P(outcome = 1) / 1- P(outcome = 1) 
+ATE in Odds: ATE.odds = Odds(treatment)/Odds(control)
+ATE in Log Odds: ATE.log.odds = log(Odds(teatment)) - log(Odds(control)) = log(ATE.odds)
+
+ATE in Risk Ratio (also called rate ratio): ATE.RR = P(outcome = 1 | treatment) / P(outcome = 1 | control)
+
+
+```{r ITE group analysis - log odds}
+breaks <- c(-0.3, -0.1, -0.05, -0.025, 0, 0.025, 0.05, 0.1, 0.3)
+log.odds <- F
+data.dev.grouped.ATE <- test.results[["data.dev.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+
+data.val.grouped.ATE <- test.results[["data.val.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+
+plot_ATE_ITE_in_group(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE, log.odds = log.odds, ylb = -1, yub = 3)
+ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+```{r ITE group analysis - risk ratio}
+breaks <- c(-0.3, -0.05, -0.03,-0.015, 0, 0.01,0.02,0.3)
+data.dev.grouped.ATE <- test.results[["data.dev.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.RR(.x)) %>% ungroup() 
+
+data.val.grouped.ATE <- test.results[["data.val.rs"]] %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.RR(.x)) %>% ungroup() 
+
+plot_ATE_ITE_in_group_qp(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE,
+                          ylb = 0.25, yub = 1.75)
+ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+       dpi = 300, path = filepath_1)
+```
+
+
+### Calibration and Discrimination
+
+
+```{r discrimination and calibration}
+(plots <- generate_outcome_discrimination_calibration(test.results))
+
+ggsave(plot = plots[[1]], paste(model_name, "derivation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[2]], paste(model_name, "derivation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[3]], paste(model_name, "validation_treatment_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+
+ggsave(plot = plots[[4]], paste(model_name, "validation_control_calibration.tiff", sep = "_"), width = 5, height = 5, units = "in", dpi = 300, path = filepath_1)
+```
+
+
+### Benefit and Harm Group Investigation
+
+
+```{r benefit and harm group investigation results, warning=FALSE}
+model.list <- c("base_logistic_regression", "random_forest", "support_vector_machine", "xgboost_2_arm", 
+                "penalized_logistic_regression_2_arm", "global_logistic_regression", "penalized_logistic_regression_global", 
+                "xgboost_global", "bart_global", "Xlearner_RF", "Xlearner_BART", "DRlearner_RF", "causal_forest", 
+                "bayesian_causal_forest", "model4you")
+  
+bh.ATE.est <- geo_bh_repeat_exp(Region="Europe", model.list = model.list, model_data = IST.dataset.clean.6m)
+
+filename <- 'all_models'
+filepath_2 <- here("Results", "02_complementary_IST", "Experiment_2", "Repeat_HTE_results")
+
+ATE_repeated_plot(bh.ATE.est)
+
+ggsave(paste(filename, "bh_ATE_density.tiff",sep = '_'), width = 7, height = 5, 
+       units = "in", dpi = 300, path = filepath_2)
+```
+
+
+# End
+
+```{r record session info}
+sessionInfo()
+capture.output(sessionInfo(), file = here("Results", "02_complementary_IST", "session_info.txt"))
+```

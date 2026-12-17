@@ -1,0 +1,457 @@
+Validate ITE estimation in CAST dataset
+
+```{r library}
+library("tidyverse")
+library("here")
+library("ggpubr")
+library("CalibrationCurves")
+library("iteval")
+```
+
+# data for 1 split
+
+```{r data}
+data <- read_csv(here("data_analysis", "GANITE", "CAST_df_1_split.csv")) %>% 
+  as_tibble() %>% 
+  mutate(treatment = ifelse(treatment == 1, "Y", "N")) %>% 
+  mutate(treatment = factor(treatment, levels = c("N", "Y"), labels = c("N","Y"))) %>% 
+  select(treatment,y.tx, y.ct, outcome, ITE, split) %>% 
+  mutate(split = factor(split, levels = c("train", "test")))
+  
+str(data)
+```
+
+
+```{r density}
+ggplot(data = data) +
+  geom_density(aes(x = ITE, fill = split, color = split), alpha = 0.5, size=1) +
+  geom_vline(aes(xintercept = 0), color = "black", linetype = "dashed", size=1) +
+  xlab("Individualized Treatment Effect") +
+  ylab("Density") +
+  scale_color_manual(name = "Group", 
+                     labels = c("train" = "Training Data", "test" = "Test Data"), 
+                     values = c("orange", "#36648B")) +
+  scale_fill_manual(name = "Group",
+                    labels = c("train" = "Training Data", "test" = "Test Data"), 
+                    values = c("orange", "#36648B")) +
+  theme_minimal()+
+  theme(
+    legend.position = c(1, 1),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+
+ggsave(here("Results", "03_analysis_CAST", "ITE_results", "GANITE_ITE_density.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+
+ggplot(data = data %>% dplyr::filter(split=="train")) +
+  geom_density(aes(x = ITE, fill = treatment, color = treatment), alpha = 0.5, size=1) +
+  geom_vline(aes(xintercept = 0), color = "black", linetype = "dashed", size=1) +
+  xlab("Individualized Treatment Effect") +
+  ylab("Density") +
+  scale_color_manual(name = "Group", 
+                     labels = c("Y" = "Treatment", "N" = "Control"), 
+                     values = c("orange", "#36648B")) +
+  scale_fill_manual(name = "Group",
+                    labels = c("Y" = "Treatment", "N" = "Control"), 
+                    values = c("orange", "#36648B")) +
+  theme_minimal()+
+  theme(
+    legend.position = c(1, 1),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+
+ggsave(here("Results", "03_analysis_CAST", "ITE_results", "GANITE_ITE_density_dev.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+
+
+ggplot(data = data %>% dplyr::filter(split=="test")) +
+  geom_density(aes(x = ITE, fill = treatment, color = treatment), alpha = 0.5, size=1) +
+  geom_vline(aes(xintercept = 0), color = "black", linetype = "dashed", size=1) +
+  xlab("Individualized Treatment Effect") +
+  ylab("Density") +
+  scale_color_manual(name = "Group", 
+                     labels = c("Y" = "Treatment", "N" = "Control"), 
+                     values = c("orange", "#36648B")) +
+  scale_fill_manual(name = "Group",
+                    labels = c("Y" = "Treatment", "N" = "Control"), 
+                    values = c("orange", "#36648B")) +
+  theme_minimal()+
+  theme(
+    legend.position = c(1, 1),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+
+ggsave(here("Results", "03_analysis_CAST", "ITE_results", "GANITE_ITE_density_val.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+```
+
+```{r calibration curve}
+generate_discrimination_calibration <- function(data){
+pred.dev.tx <- data %>% dplyr::filter(split == "train", treatment == "Y") %>% 
+  pull(y.tx)
+true.dev.tx <- data %>% dplyr::filter(split == "train", treatment == "Y") %>%
+  pull(outcome) 
+pred.dev.ct <- data %>% dplyr::filter(split == "train", treatment == "N") %>%
+  pull(y.ct)
+true.dev.ct <- data %>% dplyr::filter(split == "train", treatment == "N") %>%
+  pull(outcome)
+
+pred.val.tx <- data %>% dplyr::filter(split == "test", treatment == "Y") %>% 
+  pull(y.tx)
+true.val.tx <- data %>% dplyr::filter(split == "test", treatment == "Y") %>% 
+  pull(outcome)
+pred.val.ct <- data %>% dplyr::filter(split == "test", treatment == "N") %>% 
+  pull(y.ct)
+true.val.ct <- data %>% dplyr::filter(split == "test", treatment == "N") %>% 
+  pull(outcome)
+
+dev.tx <- valProbggplot(p=pred.dev.tx, y=true.dev.tx, col.ideal = "orange", col.smooth = "#36648B")
+dev.tx <- dev.tx$ggPlot + 
+  theme(
+    axis.line = element_line(colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    panel.background = element_blank(),
+    text = element_text(size = 14)
+  )
+dev.ct <- valProbggplot(p=pred.dev.ct, y=true.dev.ct, col.ideal = "orange", col.smooth = "#36648B")
+dev.ct <- dev.ct$ggPlot + 
+  theme(
+    axis.line = element_line(colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    panel.background = element_blank(),
+    text = element_text(size = 14)
+  )
+
+val.tx <- valProbggplot(p=pred.val.tx, y=true.val.tx, col.ideal = "orange", col.smooth = "#36648B") 
+val.tx <- val.tx$ggPlot + 
+  theme(
+    axis.line = element_line(colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    panel.background = element_blank(),
+    text = element_text(size = 14)
+  )
+
+val.ct <- valProbggplot(p=pred.val.ct, y=true.val.ct, col.ideal = "orange", col.smooth = "#36648B") 
+val.ct <- val.ct$ggPlot + 
+  theme(
+    axis.line = element_line(colour = "black"),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    panel.background = element_blank(),
+    text = element_text(size = 14)
+  )
+
+return(list(dev.tx, dev.ct, val.tx, val.ct))
+}
+
+(plots <- generate_discrimination_calibration(data = data))
+ggsave(plot = plots[[1]], here("Results", "03_analysis_CAST", "ITE_results", "GANITE_derivation_treatment_calibration.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+ggsave(plot = plots[[2]], here("Results", "03_analysis_CAST", "ITE_results", "GANITE_derivation_control_calibration.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+ggsave(plot = plots[[3]], here("Results", "03_analysis_CAST", "ITE_results", "GANITE_validation_treatment_calibration.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+ggsave(plot = plots[[4]], here("Results", "03_analysis_CAST", "ITE_results", "GANITE_validation_control_calibration.tiff"), width = 5, height = 5, units = "in", dpi = 300)
+```
+
+```{r outcome-ITE plot}
+p1 <- ggplot(data=data %>% dplyr::filter(split=="train"), aes(x=ITE, y=outcome))+
+  geom_point(aes(color=treatment))+
+  geom_smooth(aes(color=treatment, fill=treatment), method = "glm", method.args = list(family = "binomial"), alpha =0.5)+
+  coord_cartesian(xlim=c(-0.05,0.1), ylim = c(0,1))+
+  ylab("Outcome")+xlab("ITE")+
+  scale_color_manual(values=c("N" = "orange", "Y" = "#36648B"),labels = c("N" = "No", "Y" = "Yes") , name="Treatment") +
+  scale_fill_manual(values = c("N" = "orange", "Y" = "#36648B"),labels = c("N" = "No", "Y" = "Yes"), name="Treatment") +
+  theme_minimal()+
+  theme(
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+
+p2 <- ggplot(data=data %>% dplyr::filter(split=="test"), aes(x=ITE, y=outcome))+
+  geom_point(aes(color=treatment))+
+  geom_smooth(aes(color=treatment, fill=treatment), method = "glm", method.args = list(family = "binomial"), alpha=0.5)+
+  coord_cartesian(xlim=c(-0.05,0.1), ylim = c(0,1))+
+  ylab("Outcome")+xlab("ITE")+
+  scale_color_manual(values=c("N" = "orange", "Y" = "#36648B"),labels = c("N" = "No", "Y" = "Yes") , name="Treatment") +
+  scale_fill_manual(values = c("N" = "orange", "Y" = "#36648B"),labels = c("N" = "No", "Y" = "Yes"), name="Treatment") +
+  theme_minimal()+
+  theme(
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+
+ggarrange(p1, p2, 
+          labels = c("Training Data", "Test Data"),
+          label.x = 0, 
+          label.y = 1.04,
+          hjust = 0,
+          vjust = 1,
+          ncol = 1, nrow = 2, align = "v",
+          common.legend = T)
+ggsave(here("Results", "03_analysis_CAST", "ITE_results", "GANITE_ITE_outcome.tiff"), width = 5, height = 7, units = "in", dpi = 300)
+```
+
+```{r ATE by ITE group}
+breaks <- c(-0.05,-0.017,  -0.01,0, 0.007, 0.02, 0.1)  
+
+calc.ATE.Odds <- function(data, log.odds = T){
+  data <- as.data.frame(data)
+  model <- glm(outcome ~ treatment, data = data, family = binomial(link = "logit"))
+  if (!log.odds){
+    ATE.odds <- exp(coef(model)[2])
+    ATE.lb <- exp(suppressMessages(confint(model)[2,1]))
+    ATE.ub <- exp(suppressMessages(confint(model)[2,2]))
+  } else {
+    ATE.odds <- coef(model)[2]
+    ATE.lb <- suppressMessages(confint(model)[2,1])
+    ATE.ub <- suppressMessages(confint(model)[2,2])
+  }
+  return(data.frame(ATE.odds = ATE.odds, ATE.lb = ATE.lb, ATE.ub = ATE.ub, 
+                    n.total = nrow(data), 
+                    n.tr = sum(data$treatment == "Y"), n.ct = sum(data$treatment == "N")))
+}
+
+plot_ATE_ITE_in_group <- function(dev.data = data.dev.rs, val.data = data.val.rs, log.odds = T, ylb=0, yub=2){
+  data <- rbind(dev.data %>% mutate(sample = "derivation"), val.data %>%  mutate(sample = "validation"))
+  result <- ggplot(data, aes(x = ITE.Group, y = ATE.odds)) +
+    geom_line(aes(group = sample, color = sample), linewidth = 1, 
+              position = position_dodge(width = 0.2)) +
+    geom_point(aes(color = sample), size = 1.5, 
+               position = position_dodge(width = 0.2)) +
+    geom_errorbar(aes(ymin = ATE.lb, ymax = ATE.ub, color = sample), width = 0.2,
+                  position = position_dodge(width = 0.2))+
+    geom_hline(yintercept = ifelse(log.odds, 0, 1), linetype = "dashed", color = "black") +
+    scale_color_manual(name = "Group",
+                       labels = c("derivation" = "Training Data", "validation" = "Test Data"),
+                       values = c("orange", "#36648B"))+
+    scale_x_discrete(guide = guide_axis(n.dodge = 2))+
+    ylim(ylb,yub)+
+    xlab("ITE Group")+
+    ylab(ifelse(log.odds, "ATE in Log Odds Ratio", "ATE in Odds Ratio"))+
+    theme_minimal()+
+    theme(
+      legend.position.inside = c(0.9, 0.9),
+      legend.justification = c("right", "top"),
+      legend.box.just = "right",
+      panel.grid.major = element_blank(),  # Removes major grid lines
+      panel.grid.minor = element_blank(),  # Removes minor grid lines
+      panel.background = element_blank(),  # Removes panel background
+      plot.background = element_blank(),
+      text = element_text(size = 14),
+      axis.line = element_line(color = "black"),
+      axis.ticks = element_line(color = "black")
+    )
+
+  return(result)
+}
+
+log.odds <- F
+data.dev.grouped.ATE <- data %>%
+  dplyr::filter(split == "train") %>%
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup()
+data.val.grouped.ATE <- data %>%
+  dplyr::filter(split == "test") %>%
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+
+plot_ATE_ITE_in_group(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE, log.odds = log.odds, ylb = 0, yub = 2)
+
+ggsave(here("Results", "03_analysis_CAST", "ITE_results", "GANITE_ATE_ITE.tiff"), width = 7, height = 4, units = "in", dpi = 300)
+```
+c-for-benefit
+
+```{r c-for-benefit}
+data.dev.rs <- data %>% dplyr::filter(split == "train")
+data.val.rs <- data %>% dplyr::filter(split == "test")
+ind.A <- which(data.dev.rs$treatment == "N") # control group
+ind.B <- which(data.dev.rs$treatment == "Y") # treatment group
+res <- cbendelta(data.dev.rs$ITE, data.dev.rs$outcome, ind.A, ind.B, nresample = 250, get.all=TRUE)
+cat("c-for-benefit in training data:\n", mean(res), "\n")
+hist(res, xlab="cbendelta", main="Training Set"); abline(v=mean(res), col="red")
+ind.A <- which(data.val.rs$treatment == "N")
+ind.B <- which(data.val.rs$treatment == "Y")
+res <- cbendelta(data.val.rs$ITE, data.val.rs$outcome, ind.A, ind.B, nresample = 250, get.all=TRUE)
+cat("c-for-benefit in test data:\n", mean(res), "\n")
+hist(res, xlab="cbendelta", main="Test Set"); abline(v=mean(res), col="red")
+```
+
+mbcb
+
+```{r mbcb}
+# mbcb (does not depend on matching)
+cat("mbcb in training data:\n", mbcb(data.dev.rs$y.ct, data.dev.rs$y.tx), "\n")
+cat("mbcb in test data:\n", mbcb(data.val.rs$y.ct, data.val.rs$y.tx), "\n")
+```
+
+Calibration-based pseudo R-squared
+
+```{r pseudo R-squared}
+pseudoR2 <- function(data, n_quantiles) {
+  # Cut population into K subgroups based on predicted ITE
+  quantile_thresholds <- quantile(data$ITE, probs = seq(0, 1, length.out = n_quantiles + 1), na.rm = TRUE)
+  grouped_results <- data %>%
+    mutate(
+      ITE_Group = cut(ITE, breaks = quantile_thresholds, include.lowest = TRUE)
+    ) %>%
+    group_by(ITE_Group) %>%
+    group_modify(~ {
+      .x %>%
+        summarise(
+          group_ATE = mean(if_else(treatment == "Y", outcome, NA_real_), na.rm = TRUE) -
+            mean(if_else(treatment == "N", outcome, NA_real_), na.rm = TRUE),
+          group_mean_ITE = mean(ITE, na.rm = TRUE),
+          n = n()
+        )
+    }) %>% 
+    ungroup()
+  
+  # Overall ATE calculation (baseline model)
+  overall_ATE <- mean(data$outcome[data$treatment == "Y"], na.rm = TRUE) -
+    mean(data$outcome[data$treatment == "N"], na.rm = TRUE)
+  
+  # Calibration scores
+  cal_score_model <- sum(
+    grouped_results$n / nrow(data) *
+      abs(grouped_results$group_mean_ITE - grouped_results$group_ATE)
+  )
+  cal_score_baseline <- sum(
+    grouped_results$n / nrow(data) *
+      abs(overall_ATE - grouped_results$group_ATE)
+  )
+  R_C_squared <- 1 - (cal_score_model / cal_score_baseline)
+  
+  return(R_C_squared)
+}
+
+n_quantiles <- 5
+R_C_squared_dev <- pseudoR2(data.dev.rs, n_quantiles)
+R_C_squared_val <- pseudoR2(data.val.rs, n_quantiles)
+cat("R_C^2 in training data:", "\n", R_C_squared_dev, "\n")
+cat("R_C^2 in test data:", "\n", R_C_squared_val, "\n")
+```
+
+
+
+
+
+
+
+# data for 100 splits
+
+```{r data}
+data100 <- read_csv(here("data_analysis", "GANITE", "CAST_df_100_split.csv")) %>% 
+  as_tibble() %>% 
+  mutate(treatment = ifelse(treatment == 1, "Y", "N")) %>% 
+  mutate(treatment = factor(treatment, levels = c("Y", "N"))) %>% 
+  select(treatment,y.tx, y.ct, outcome, ITE, split, experiment) %>% 
+  mutate(split = factor(split, levels = c("train", "test")))
+
+str(data100)
+```
+
+```{r description}
+benefit_group <- subset(data100, ITE < 0)
+harm_group <- subset(data100, ITE >= 0)
+cat("Benefit group: ", "\n")
+table(benefit_group$treatment,benefit_group$outcome)
+cat("Harm group: ", "\n")
+table(harm_group$treatment,harm_group$outcome)
+
+
+benefit_group <- subset(data100[data100["experiment"]==1,], ITE < 0)
+harm_group <- subset(data100[data100["experiment"]==1,], ITE >= 0)
+cat("Benefit group: ", "\n")
+table(benefit_group$treatment,benefit_group$outcome)
+cat("Harm group: ", "\n")
+table(harm_group$treatment,harm_group$outcome)
+```
+
+```{r calculate ATEs}
+ate_bh <- data.frame()
+for (i in 1:100){
+  benefit_group_train <- data100 %>% dplyr::filter(experiment == i, ITE < 0, split == "train")
+  harm_group_train <- data100 %>% dplyr::filter(experiment == i, ITE >= 0, split == "train")
+  benefit_group_test <- data100 %>% dplyr::filter(experiment == i, ITE < 0, split == "test")
+  harm_group_test <- data100 %>% dplyr::filter(experiment == i, ITE >= 0, split == "test")
+  benefit_ate_train <- mean(benefit_group_train$outcome[benefit_group_train$treatment == "Y"]) - mean(benefit_group_train$outcome[benefit_group_train$treatment == "N"])
+  harm_ate_train <- mean(harm_group_train$outcome[harm_group_train$treatment == "Y"]) - mean(harm_group_train$outcome[harm_group_train$treatment == "N"])
+  benefit_ate_test <- mean(benefit_group_test$outcome[benefit_group_test$treatment == "Y"]) - mean(benefit_group_test$outcome[benefit_group_test$treatment == "N"])
+  harm_ate_test <- mean(harm_group_test$outcome[harm_group_test$treatment == "Y"]) - mean(harm_group_test$outcome[harm_group_test$treatment == "N"])
+  
+
+  ate_bh <- rbind(ate_bh, data.frame(ATE = benefit_ate_train, group = "Benefit", split = "Training Data"))
+  ate_bh <- rbind(ate_bh, data.frame(ATE = harm_ate_train, group = "Harm", split = "Training Data"))
+  ate_bh <- rbind(ate_bh, data.frame(ATE = benefit_ate_test, group = "Benefit", split = "Test Data"))
+  ate_bh <- rbind(ate_bh, data.frame(ATE = harm_ate_test, group = "Harm", split = "Test Data"))
+  
+}
+ate_bh$split <- factor(ate_bh$split, levels = c("Training Data", "Test Data"), labels = c("Training Data", "Test Data"))
+ate_bh$group <- factor(ate_bh$group, levels = c("Benefit", "Harm"), labels = c("Benefit", "Harm"))
+```
+
+```{r plot ATEs}
+ggplot(ate_bh)+
+  geom_density(aes(x = ATE, color=group, fill = group), alpha = 0.5, size=1)+
+  #geom_vline(aes(xintercept = 0), color = "black", linetype = "dashed")+
+  xlab("ATE")+
+  ylab("Density")+
+  facet_wrap(~split)+
+  scale_fill_manual(values = c("Benefit" = "orange", "Harm" = "#36648B"), name="Group")+
+  scale_color_manual(values = c("Benefit" = "orange", "Harm" = "#36648B"), name="Group")+
+  theme_minimal()+
+  theme(
+    legend.position.inside = c(0.9, 0.9),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),
+    text = element_text(size = 14),
+    strip.text = element_text(size = 14),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+    )
+ggsave(here("Results", "03_analysis_CAST", "Repeat_HTE_results", "GANITE_bh_ATE_density.tiff"), width = 7, height = 5, units = "in", dpi = 300)
+```

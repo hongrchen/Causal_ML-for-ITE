@@ -1,0 +1,238 @@
+---
+title: "HTE in International Stroke Trial and Chinese Acute Stroke Trial"
+subtitle: "CAST data Processing"
+output:
+  html_document:
+    df_print: paged
+---
+
+# Set Up
+
+```{r Setup, message=FALSE, warning=FALSE}
+library("here")
+library("readxl")
+library("tidyverse")
+library("tableone")
+```
+
+
+# Load Raw Data
+
+Variables names and comments can be found at CAST_dictionary.CODE file.
+
+
+```{r load data}
+CAST.entry <- read_excel(here("processed_data", "CAST_entry_form.xlsx"))
+CAST.discharge <- read_excel(here("processed_data", "CAST_discharge_form.xlsx"))
+CAST.treatment <- read_excel(here("processed_data", "CAST_treatment_allocation.xlsx"))
+```
+
+
+# Data Preprocessing
+
+Row 19746 in entry form records a mistyped value of HRSONS, thus change to 99.9. Add "E" before all the variable names (except RNDN) in the entry form and add "D" before all the variable names (except RNDN) in the discharge form to avoid confusion. 
+
+
+```{r data overview}
+str(CAST.entry)
+str(CAST.discharge)
+str(CAST.treatment)
+```
+12 patients were recorded in the discharge form but not in the entry form. 463 patients were recorded in the entry form but not in the discharge form. 
+
+
+```{r combine data}
+CAST.dataset <- CAST.entry %>%
+  inner_join(CAST.discharge, by = "RNDN") %>%
+  inner_join(CAST.treatment, by = "RNDN") 
+
+unique(CAST.dataset$RNDN) %>% length()
+
+CAST.discharge %>% filter(! RNDN %in% CAST.dataset$RNDN) %>% distinct(RNDN) %>% count()
+CAST.entry %>% filter(! RNDN %in% CAST.dataset$RNDN) %>% distinct(RNDN) %>% count()
+```
+
+```{r check data consistency}
+# check sex
+table(CAST.dataset$ESEX == CAST.dataset$DSEX,useNA = "always")
+
+# check randomisation date
+table(CAST.dataset$EDRAND == CAST.dataset$DDRAND,useNA = "always")
+
+CAST.dataset %>% filter(EDRAND != DDRAND) %>% select(RNDN, EDSTAMP, EDRAND, DDSTAMP,DDRAND)
+
+# check treatment allocation
+table(CAST.dataset$DTGIVN == CAST.dataset$RXASP)
+table(CAST.dataset$DTGIVN)
+
+# check non-trial treatments
+CAST.dataset %>% select(EAPT, EANTCAG, EFTT, EGLYER, ESTERD, EANTCA) %>% mutate(across(, as.factor)) %>% summary() 
+
+# check outcome
+CAST.dataset %>% filter(DDEAD == 1 & DDISAB %in% c(1,2,3,4))
+table(CAST.dataset$DDEAD, CAST.dataset$DDISALV, useNA = "always")
+```
+
+```{r check data validity}
+# check age
+cat("age: \n")
+summary(CAST.dataset$EAGE)
+CAST.dataset %>% filter(EAGE == 0 | EAGE == 99) %>% count()
+
+# check onset time
+cat("onset time: \n")
+summary(CAST.dataset$EHRSONS)
+table(CAST.dataset$EHRSONS,useNA = "always")
+CAST.dataset %>% filter(EHRSONS == 0 | EHRSONS > 48 | EHRSONS == 99.9) %>% count()
+
+# check systolic blood pressure
+cat("systolic blood pressure: \n")
+summary(CAST.dataset$ESBP)
+CAST.dataset %>% filter(ESBP == 0 | ESBP == 999) %>% count()
+
+# check sex
+cat("sex: \n")
+table(CAST.dataset$ESEX,useNA = "always")
+
+# check CT scan
+cat("CT scan: \n")
+table(CAST.dataset$ECT,useNA = "always")
+
+# check atrial fibrillation
+cat("atrial fibrillation: \n")
+table(CAST.dataset$EAF,useNA = "always")
+
+# check deficit
+cat("deficit: \n")
+table(CAST.dataset$EFACDEF,useNA = "always")
+table(CAST.dataset$EARMDEF,useNA = "always")
+table(CAST.dataset$ELEGDEF,useNA = "always")
+table(CAST.dataset$EDYSPS,useNA = "always")
+table(CAST.dataset$EHEMP,useNA = "always")
+table(CAST.dataset$EVISOD,useNA = "always")
+table(CAST.dataset$EBSTMD,useNA = "always")
+table(CAST.dataset$EOTHDEF,useNA = "always")
+
+# check consciousness
+cat("consciousness: \n")
+table(CAST.dataset$ECONSC,useNA = "always")
+
+# check restroke
+cat("restroke: \n")
+table(CAST.dataset$DRESTROK, useNA = "always")
+
+# check outcome
+cat("outcome: \n")
+table(CAST.dataset$DDEAD,useNA = "always")
+table(CAST.dataset$DDISAB,useNA = "always")
+# dependence: 1=Fully recovered,2=Partly recovered, but independent, 3=partly dependent, 4=severely disabled, 9=missing, blank=n/a
+# dead: 1=yes, 2=no, 9=missing
+table(CAST.dataset$DDEAD, CAST.dataset$DDISAB, useNA = "always")
+CAST.dataset %>% filter((DDEAD != 1 | is.na(DDEAD)) & (DDISAB ==0| is.na(DDISAB))) %>% select(RNDN, DDEAD, DDISAB)
+
+```
+
+Not clear on matching the stroke types with the paper reported values.
+
+```{r stroke type}
+level1 <- if_else(CAST.dataset$EDYSPS %in% c(1) | CAST.dataset$EVISOD %in% c(1), 1, 0)
+level2 <- if_else(CAST.dataset$EHEMP %in% c(1,3), 1, 0)
+level3 <- if_else((CAST.dataset$EARMDEF %in% c(1) & CAST.dataset$ELEGDEF %in% c(1)) | (CAST.dataset$EARMDEF %in% c(1) & CAST.dataset$EFACDEF %in% c(1)) | (CAST.dataset$ELEGDEF %in% c(1) & CAST.dataset$EFACDEF %in% c(1)), 1, 0)
+level4 <- if_else(CAST.dataset$EOTHDEF %in% c(1,3), 1, 0)
+level5 <- if_else(CAST.dataset$EARMDEF %in% c(1,3), 1, 0)
+level6 <- if_else(CAST.dataset$ELEGDEF %in% c(1,3), 1, 0)
+level7 <- if_else(CAST.dataset$EFACDEF %in% c(1,3), 1, 0)
+level8 <- if_else(CAST.dataset$EBSTMD %in% c(1,3), 1, 0)
+STYPE <- if_else(level1+level2+level3 %in% 3 | CAST.dataset$ECONSC == 3, "TACS", if_else(level1+level2+level3+level4 >= 2, "PACS", if_else(level4 == 1 | level2 ==1 | level8 ==1 , "POCS", if_else(level1+level2+level3+level4+level5+level6+level7+level8 >=2, "LACS","OTH"))))
+table(STYPE)/nrow(CAST.dataset)
+```
+
+
+```{r data cleaning}
+CAST.dataset.clean <- CAST.dataset %>% 
+  # treatment allocation
+  mutate(RXASP = factor(RXASP, levels = c(0,1), labels = c("N","Y"))) %>%
+  # stroke type
+#  mutate(ESTYPE = STYPE) %>%
+  # solve consistency issue
+  filter(ESEX == DSEX) %>%
+  filter(EDRAND == DDRAND) %>%
+  # age
+  mutate(EAGE = if_else(EAGE == 0 | EAGE == 99, NA, EAGE)) %>%
+  # onset time
+  mutate(EHRSONS = if_else(EHRSONS == 0 | EHRSONS > 48 | EHRSONS == 99.9, NA, EHRSONS)) %>%
+  # SBP
+  mutate(ESBP = if_else(ESBP == 0 | ESBP == 999, NA, ESBP)) %>%
+  # sex
+  mutate(ESEX = factor(ESEX, levels = c(2,1), labels = c("F","M"))) %>%
+  # CT scan
+  mutate(EVISINF = if_else(ECT %in% 1 , "Y", if_else(ECT %in% 2 | ECT %in% 3, "N", NA))) %>%
+  mutate(EVISINF = factor(EVISINF, levels = c("N","Y"), labels = c("N","Y"))) %>%
+  mutate(ECT = if_else(ECT %in% 1 | ECT %in% 2, "Y", if_else(ECT %in% 3, "N", NA))) %>%
+  mutate(ECT = factor(ECT, levels = c("N","Y"), labels = c("N","Y"))) %>%
+  # atrial fibrillation
+  mutate(EAF = if_else(EAF %in% 1, "Y", if_else(EAF %in% 2, "N", NA))) %>%
+  mutate(EAF = factor(EAF, levels = c("N","Y"), labels = c("N","Y"))) %>%
+  # deficit
+  mutate(EFACDEF = if_else(EFACDEF %in% 1, "Y", if_else(EFACDEF %in% 2, "N", if_else(EFACDEF %in% 3, "C", NA)))) %>%
+  mutate(EFACDEF = factor(EFACDEF, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>% 
+  mutate(EARMDEF = if_else(EARMDEF %in% 1, "Y", if_else(EARMDEF %in% 2, "N", if_else(EARMDEF %in% 3, "C", NA)))) %>%
+  mutate(EARMDEF = factor(EARMDEF, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(ELEGDEF = if_else(ELEGDEF %in% 1, "Y", if_else(ELEGDEF %in% 2, "N", if_else(ELEGDEF %in% 3, "C", NA)))) %>%
+  mutate(ELEGDEF = factor(ELEGDEF, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(EDYSPS = if_else(EDYSPS %in% 1, "Y", if_else(EDYSPS %in% 2, "N", if_else(EDYSPS %in% 3, "C", NA)))) %>%
+  mutate(EDYSPS = factor(EDYSPS, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(EHEMP = if_else(EHEMP %in% 1, "Y", if_else(EHEMP %in% 2, "N", if_else(EHEMP %in% 3, "C", NA)))) %>%
+  mutate(EHEMP = factor(EHEMP, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(EVISOD = if_else(EVISOD %in% 1, "Y", if_else(EVISOD %in% 2, "N", if_else(EVISOD %in% 3, "C", NA)))) %>%
+  mutate(EVISOD = factor(EVISOD, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(EBSTMD = if_else(EBSTMD %in% 1, "Y", if_else(EBSTMD %in% 2, "N", if_else(EBSTMD %in% 3, "C", NA)))) %>%
+  mutate(EBSTMD = factor(EBSTMD, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  mutate(EOTHDEF = if_else(EOTHDEF %in% 1, "Y", if_else(EOTHDEF %in% 2, "N", if_else(EOTHDEF %in% 3, "C", NA)))) %>%
+  mutate(EOTHDEF = factor(EOTHDEF, levels = c("C","N","Y"), labels = c("C","N","Y"))) %>%
+  # stroke type %>% 
+#  mutate(ESTYPE = factor(ESTYPE, levels = c("PACS", "TACS", "LACS", "POCS", "OTH"), labels = c("PACS", "TACS", "LACS", "POCS", "OTH"))) %>%
+  # consciousness
+  mutate(ECONSC = if_else(ECONSC %in% 1, "F", if_else(ECONSC %in% 2, "D", if_else(ECONSC %in% 3, "U", NA)))) %>%
+  mutate(ECONSC = factor(ECONSC, levels = c("D","F","U"), labels = c("D","F","U"))) %>% 
+  # outcome
+  mutate(DDEAD = if_else(DDEAD %in% 0, NA, DDEAD)) %>%
+  mutate(DDISAB = if_else(DDISAB %in% 0, NA, DDISAB)) %>%
+  mutate(DRESTROK = if_else(DRESTROK %in% 0, NA, DRESTROK)) %>%
+  mutate(DDEAD = if_else(is.na(DDEAD) & !is.na(DDISAB), 2, DDEAD)) %>%
+  mutate(OUTCOME = if_else(DDEAD %in% 1 | DDISAB %in% c(3,4), 1, if_else((DDEAD %in% 2 | is.na(DDEAD)) & is.na(DDISAB), NA, 0))) %>%
+  select(RXASP, EAGE, EHRSONS, ESBP, ESEX, ECT, EVISINF, EAF, EFACDEF, EARMDEF, ELEGDEF, EDYSPS, EHEMP, EVISOD, EBSTMD, EOTHDEF, ECONSC, DDEAD, DDISAB, DRESTROK, OUTCOME) %>% 
+  rename(AGE = EAGE, RDELAY = EHRSONS, RSBP = ESBP, SEX = ESEX, RCT = ECT, RVISINF = EVISINF, RATRIAL = EAF, RDEF1 = EFACDEF, RDEF2 = EARMDEF, RDEF3 = ELEGDEF, RDEF4 = EDYSPS, RDEF5 = EHEMP, RDEF6 = EVISOD, RDEF7 = EBSTMD, RDEF8 = EOTHDEF, RCONSC = ECONSC, DDEAD = DDEAD, DDEPEND = DDISAB, DRESTROKE = DRESTROK, DOUTCOME = OUTCOME)
+```
+
+
+```{r prepare datasets for different outcomes}
+CAST.dataset.clean.death.depend <- CAST.dataset.clean %>% 
+  select(-c(DDEAD, DDEPEND, DRESTROKE)) %>% 
+  mutate(DOUTCOME = as.numeric(DOUTCOME))
+
+CAST.dataset.clean.death <- CAST.dataset.clean %>% 
+  select(-c(DDEPEND, DOUTCOME, DRESTROKE)) %>% 
+  rename(DOUTCOME = DDEAD) %>% 
+  mutate(DOUTCOME = if_else(DOUTCOME %in% 2, 0, DOUTCOME)) %>% 
+  mutate(DOUTCOME = as.numeric(DOUTCOME))
+
+CAST.dataset.clean.death.restroke <- CAST.dataset.clean %>% 
+  select(-c(DOUTCOME, DDEPEND)) %>% 
+  mutate(DOUTCOME = if_else(DDEAD == 1 | DRESTROKE == 1, 1, NA)) %>% 
+  mutate(DOUTCOME = if_else(DDEAD == 2 & DRESTROKE == 2, 0, DOUTCOME)) %>% 
+  mutate(DOUTCOME = as.numeric(DOUTCOME)) %>% 
+  select(-c(DRESTROKE, DDEAD))
+
+```
+
+
+# Save Cleaned Data
+
+```{r save data}
+save(CAST.dataset.clean.death.depend, CAST.dataset.clean.death, CAST.dataset.clean.death.restroke, file = here("processed_data", "CAST_model_data.RData"))
+```
+
+
+
+

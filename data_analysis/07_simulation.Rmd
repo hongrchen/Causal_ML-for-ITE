@@ -1,0 +1,364 @@
+---
+title: "HTE in International Stroke Trial and Chinese Acute Stroke Trial"
+subtitle: "Test Modules"
+output:
+  html_document:
+    df_print: paged
+---
+
+# Set Up
+
+```{r Setup, message=FALSE, warning=FALSE}
+library("here")
+library("readxl")
+library("tidyverse")
+library("summarytools")
+library("tableone")
+library("scales")
+library("reshape2")
+library("broom")
+library("progress")
+library("CalibrationCurves")
+library("gtools")
+library("rms")
+library("splines")
+library("randomForest")
+library("xgboost")
+library("e1071")
+library("grf")
+library("glmnet")
+library("glinternet")
+library("ggpubr")
+library("model4you")
+library("ggbeeswarm")
+library("iteval")
+library("BART")
+library("bcf")
+library("ranger")
+library("xgboost")
+library("MASS")
+```
+
+```{r add source 1, include=FALSE}
+source(here("utils", "helpers_9.R"), local = knitr::knit_global())
+```
+
+```{r add source 2, include=FALSE, cache=FALSE}
+source(here("utils", "helpers_10.R"), local = knitr::knit_global())
+```
+
+# Simulate Data
+
+
+## Setting I: continuous random variables
+
+```{r}
+set.seed(1234)
+
+# Define sample size
+n <- 20000
+
+# Generate random binary treatment T
+Tr <- rbinom(n, size = 1, prob = 0.5)
+```
+
+
+```{r covariates}
+p <- 20  # number of variables
+
+# Define the mean vector (all zeros for simplicity)
+mu <- rep(0, p)  # Mean vector of length p
+
+# Define the covariance matrix (compound symmetric for simplicity)
+rho <- 0.1  # Correlation coefficient
+Sigma <- matrix(rho, nrow = p, ncol = p)  # Start with all elements as rho
+diag(Sigma) <- 1  # Set diagonal elements to 1 (variances)
+
+# Generate n samples from the multivariate normal distribution
+data <- mvrnorm(n, mu = mu, Sigma = Sigma)
+colnames(data) <- paste0("X", 1:p)
+```
+
+```{r outcome}
+# Define coefficients for the logistic model
+beta_0 <- runif(1, min=-1, max=1)             # Intercept
+beta_t <- runif(1, min=-0.5, max=0.5)             # Coefficient for treatment
+beta_X <- runif(p, min=-1, max=1)          # Coefficients for covariates
+beta_TX <- runif(p, min=-0.5, max=0.5)          # Coefficients for interaction terms
+
+# Calculate the linear predictor (logit)
+logit_Y <- beta_0 + beta_t * Tr + data %*% beta_X + (data %*% beta_TX) * Tr
+
+# Convert logit to probability of outcome
+Y_prob <- plogis(logit_Y)
+
+# Generate binary outcome Y based on the probability
+Y <- rbinom(n, size = 1, prob = Y_prob)
+
+# Potential outcome for treated and untreated
+Y1 <- plogis(beta_0 + beta_t + data %*% beta_X + data %*% beta_TX)
+Y0 <- plogis(beta_0 + data %*% beta_X)
+
+# Calculate the individual treatment effect
+ITE_true <- Y1 - Y0
+```
+
+```{r combine}
+# Combine all variables into a single data frame
+simulated_full_data <- data.frame(ID = 1:n, Y=Y, Treatment=Tr, data, Y1, Y0, ITE_true)
+
+# Data for testing ITE models
+simulated_data <- data.frame(ID =1:n, Y=Y, Treatment=Tr, data, ITE_true = ITE_true) %>% 
+  mutate(Treatment = ifelse(Treatment==1,"Y", "N")) %>% 
+  mutate(Treatment = factor(Treatment, levels = c("N", "Y")))
+```
+## Setting II: continuous random variables, truncate data
+
+```{r truncate data}
+simulated_data_truncated <- simulated_data %>% 
+  dplyr::select(ID, Y, Treatment, X4, X8, X9, X12, X15, X18, ITE_true) %>%
+  rename(X1 = X4, X2 = X8, X3 = X9, X4 = X12, X5 = X15, X6 = X18)
+
+str(simulated_data_truncated)
+```
+
+## Setting III: continuous + discrete random variables
+
+```{r}
+set.seed(1234)
+
+# Define sample size
+n <- 20000
+
+# Generate random binary treatment T
+Tr <- rbinom(n, size = 1, prob = 0.5)
+```
+
+```{r covariates}
+p <- 20  # number of variables
+
+p_cont <- 10
+# Define the mean vector (all zeros for simplicity)
+mu <- rep(0, 10)  # Mean vector of length p
+
+# Define the covariance matrix (compound symmetric for simplicity)
+rho <- 0.1  # Correlation coefficient
+Sigma <- matrix(rho, nrow = p_cont, ncol = p_cont)  # Start with all elements as rho
+diag(Sigma) <- 1  # Set diagonal elements to 1 (variances)
+
+# Generate n samples from the multivariate normal distribution
+data1 <- mvrnorm(n, mu = mu, Sigma = Sigma)
+colnames(data1) <- paste0("X", 1:p_cont)
+
+
+p_discrete <- p-p_cont
+n_values <- 4  # Number of possible values for each discrete variable
+probabilities_matrix <- matrix(0, nrow = n_values, ncol = p_discrete)
+
+for (j in 1:p_discrete) {
+  random_probs <- runif(n_values)  # Generate random values
+  probabilities_matrix[, j] <- random_probs / sum(random_probs)  # Normalize to sum to 1
+}
+
+data2 <- matrix(0, nrow = n, ncol = p_discrete)
+
+for (j in 1:p_discrete) {
+  data2[, j] <- sample(1:n_values, n, replace = TRUE, prob = probabilities_matrix[, j])
+}
+
+colnames(data2) <- paste0("X", (p_cont+1):p)
+
+data2 <- as.data.frame(data2) %>% mutate_all(as.factor)
+```
+
+```{r outcome}
+# Define coefficients for the logistic model
+beta_0 <- runif(1, min=-1, max=1)             # Intercept
+beta_t <- runif(1, min=-0.5, max=0.5)             # Coefficient for treatment
+beta_X <- runif(p_cont, min=-1, max=1)          # Coefficients for covariates
+beta_TX <- runif(p_cont, min=-0.5, max=0.5)          # Coefficients for interaction terms
+
+
+logit_cont <- beta_0 + beta_t * Tr + data1 %*% beta_X + data1 %*% beta_TX * Tr
+
+beta_TX_disc <- runif(ncol(model.matrix(~ Tr * . + 0, data = cbind(data2, Tr=as.factor(Tr)))), min = -0.5, max = 0.5)
+logit_disc <- model.matrix(~ Tr * . + 0, data = cbind(data2, Tr=as.factor(Tr))) %*% beta_TX_disc
+
+# Combine the continuous and discrete components
+logit_Y <- logit_cont + logit_disc
+
+
+# Convert logit to probability of outcome
+Y_prob <- plogis(logit_Y)
+
+# Generate binary outcome Y based on the probability
+Y <- rbinom(n, size = 1, prob = Y_prob)
+
+# Potential outcome for treated and untreated
+model_matrix1 <- model.matrix(~ Tr * . + 0, data = cbind(data2, Tr=factor(rep(1,n),levels = c(0,1), labels = c(0,1))))
+model_matrix2 <- model.matrix(~ Tr * . + 0, data = cbind(data2, Tr=factor(rep(0,n),levels = c(0,1), labels = c(0,1))))
+Y1 <- plogis(beta_0 + beta_t + data1 %*% beta_X + data1 %*% beta_TX + model_matrix1 %*% beta_TX_disc)
+Y0 <- plogis(beta_0 + data1 %*% beta_X + model_matrix2 %*% beta_TX_disc)
+
+# Calculate the individual treatment effect
+ITE_true <- Y1 - Y0
+```
+
+```{r combine}
+# Combine all variables into a single data frame
+simulated_full_data <- data.frame(ID = 1:n, Y=Y, Treatment=Tr, data1, data2, Y1, Y0, ITE_true)
+
+# Data for testing ITE models
+simulated_data <- data.frame(ID =1:n, Y=Y, Treatment=Tr, data1,data2, ITE_true = ITE_true) %>% 
+  mutate(Treatment = ifelse(Treatment==1,"Y", "N")) %>% 
+  mutate(Treatment = factor(Treatment, levels = c("N", "Y")))
+```
+
+# Check Simulated Data 
+
+```{r visualize}
+# Visualize the distribution of the individual treatment effect
+simulated_full_data %>% ggplot(aes(x=ITE_true)) +
+  geom_histogram(color="gray8",bins = 100, alpha=.6) + 
+  theme_minimal() + 
+  xlab("True ITE") + 
+  geom_vline(xintercept = 0, linetype="dashed") + coord_cartesian(xlim = c(-.5,.5))
+simulated_full_data %>% ggplot(aes(x=ITE_true)) +
+  geom_density(color="gray8",fill="skyblue",alpha=.6) + 
+  theme_minimal() + 
+  xlab("True ITE") + 
+  geom_vline(xintercept = 0, linetype="dashed") + coord_cartesian(xlim = c(-.5,.5))
+```
+
+```{r stats}
+str(simulated_data)
+
+# average treatment effects
+mean(simulated_full_data$ITE_true)
+```
+
+
+
+# Test ITE Models
+Use simulated_data or simulated_data_truncated to test different ITE models.
+
+Model Name: base_logistic_regression (logis.ITE), random_forest (rf.ITE), support_vector_machine (svm.ITE), causal_forest (cf.ITE), penalized_logistic_regression_2_arm (logis.pen.2arm.ITE), penalized_logistic_regression_global (logis.pen.global.ITE), model4you (m4u.ITE).
+
+```{r file path}
+filepath <- here("Results", "07_simulation", "20_continuous_covariates_20000_sample_insufficient_data")
+model_name <- "random_forest"
+```
+
+```{r train}
+set.seed(12345)
+test.data <- split_data(simulated_data_truncated, 2/3)
+test.compl.data <- remove_NA_data(test.data)
+test.results <- rf.ITE(test.compl.data , p=6)
+```
+
+```{r results}
+data.dev.rs = test.results[["data.dev.rs"]] %>%  as.data.frame()
+data.val.rs = test.results[["data.val.rs"]] %>%  as.data.frame()
+```
+
+```{r density}
+plot_outcome_ITE(data.dev.rs = data.dev.rs, data.val.rs = data.val.rs, x_lim = c(-0.5,0.5))
+ggsave(paste(model_name, "ITE_outcome.tiff", sep = "_"), width = 5, height = 7, units = "in", 
+       dpi = 300, path = filepath)
+
+
+plot_ITE_density(test.results = test.results,true.data = simulated_full_data)
+ggsave(paste(model_name, "ITE_density.tiff", sep = "_"), width = 5, height = 5, units = "in", 
+       dpi = 300, path = filepath)
+
+plot_ITE_density_tx_ct(data = data.dev.rs)
+plot_ITE_density_tx_ct(data = data.val.rs)
+```
+
+```{r ATE-ITE plot}
+breaks <-  c(-0.3, -0.15, -0.07, 0, 0.07, 0.15, 0.35)
+log.odds <- F
+data.dev.grouped.ATE <- data.dev.rs %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>% 
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup()
+data.val.grouped.ATE <- data.val.rs %>% 
+  mutate(ITE.Group = cut(ITE, breaks = breaks, include.lowest = T)) %>%
+  dplyr::filter(!is.na(ITE.Group)) %>%
+  group_by(ITE.Group) %>%
+  group_modify(~ calc.ATE.Odds(.x, log.odds = log.odds)) %>% ungroup() 
+
+plot_ATE_ITE_in_group(dev.data = data.dev.grouped.ATE, val.data = data.val.grouped.ATE, log.odds = log.odds, ylb = 0, yub = 50)
+ggsave(paste(model_name, "ATE_ITE.tiff", sep = "_"), width = 7, height = 4, units = "in", 
+       dpi = 300, path = filepath)
+```
+
+```{r discrimination calibration}
+(plots <- generate_discrimination_calibration_logis(test.results))
+```
+
+```{r ITE precision plot}
+# compare estimated ITE and true ITE
+mean(abs(data.dev.rs$ITE_true - data.dev.rs$ITE))
+mean(abs(data.val.rs$ITE_true - data.val.rs$ITE))
+
+ggplot(data.dev.rs, aes(x=ITE_true, y=ITE)) + 
+  geom_point() + 
+  geom_abline(intercept = 0, slope = 1, linetype="dashed") + 
+  labs(title="Training Data")+
+  xlab("True ITE")+
+  ylab("Estimated ITE")+
+  theme_minimal()+
+  theme(
+    legend.position.inside = c(.9, .9),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 13),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+ggsave(paste(model_name, "train_compare_true_ITE.tiff", sep = "_"), width = 5.1, height = 5, units = "in", 
+       dpi = 300, path = filepath)
+
+ggplot(data.val.rs, aes(x=ITE_true, y=ITE)) +
+  geom_point() + 
+  geom_abline(intercept = 0, slope = 1, linetype="dashed") + 
+  labs(title="Test Data")+
+  xlab("True ITE")+
+  ylab("Estimated ITE")+
+  theme_minimal()+
+  theme(
+    legend.position.inside = c(.9, .9),
+    legend.justification = c("right", "top"),
+    legend.box.just = "right",
+    panel.grid.major = element_blank(),  # Removes major grid lines
+    panel.grid.minor = element_blank(),  # Removes minor grid lines
+    panel.background = element_blank(),  # Removes panel background
+    plot.background = element_blank(),    # Removes plot background (outside the plot)
+    text = element_text(size = 13),
+    axis.line = element_line(color = "black"),
+    axis.ticks = element_line(color = "black")
+  )
+ggsave(paste(model_name, "test_compare_true_ITE.tiff", sep = "_"), width = 5.1, height = 5, units = "in", 
+       dpi = 300, path = filepath)
+```
+
+```{r bh repetition plot}
+bh.est <- bh_repeat_exp(split = 2/3, n=1000, model = "logistic", p= p, model_data = simulated_data)
+repeated_plot_2(bh.est)
+
+ggsave(paste(model_name, "ATE_bh_density.tiff",sep = '_'), width = 7, height = 5, 
+       units = "in", dpi = 300, path = filepath)
+```
+
+# End
+
+```{r record session info}
+sessionInfo()
+capture.output(sessionInfo(), file = here("Results", "07_simulation", "session_info.txt"))
+```
